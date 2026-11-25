@@ -33,11 +33,12 @@ def main():
     print("Tables created:", ", ".join(sorted(Base.metadata.tables)))
 
     for label, step in (("trigger", create_triggers), ("view", create_view)):
-        if step:
-            step(engine)
-            print(f"Created the {label}.")
-        else:
+        if step is None:
             print(f"Skipped the {label} (not written yet).")
+        elif step(engine) is False:  # e.g. the view waits for Mahsa's class tables
+            print(f"Skipped the {label} (its tables don't exist yet).")
+        else:
+            print(f"Created the {label}.")
 
     with SessionLocal() as s:
         seed_core(s)  # order matters: members and admins first (foreign keys)
