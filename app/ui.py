@@ -1,6 +1,9 @@
 # Small input/output helpers shared by every menu (Nada + Mahsa).
 
 from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
+
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 
 
 class Cancel(Exception):
@@ -23,6 +26,18 @@ def ask_int(prompt):
         if value.isdigit():
             return int(value)
         print("  Please enter a whole number.")
+
+
+def ask_decimal(prompt, required=True):
+    """Reads a number like 62.5. Range checks are left to the database CHECK constraints."""
+    while True:
+        value = ask(prompt, required)
+        if not value:
+            return None
+        try:
+            return Decimal(value)
+        except InvalidOperation:
+            print("  Please enter a number, e.g. 62.5")
 
 
 def ask_date(prompt, required=True):
@@ -71,6 +86,38 @@ def print_table(headers, rows):
     print("  " + "  ".join("-" * w for w in widths))
     for r in rows:
         print("  " + "  ".join(v.ljust(w) for v, w in zip(r, widths)))
+
+
+def run_safely(s, action, *args):
+    """Runs one action. On cancel or a database error it rolls back and explains,
+    so a failed action never crashes the app."""
+    try:
+        action(s, *args)
+        s.commit()  # also ends read-only transactions (never sit "idle in transaction")
+    except Cancel:
+        s.rollback()
+        print("  Cancelled.")
+    except (SQLAlchemyError, DBAPIError) as e:
+        s.rollback()
+        detail = str(getattr(e, "orig", e)).splitlines()[0]
+        error(f"Database rejected the action: {detail}")
+    if not getattr(action, "is_menu", False):  # sub-menus don't need a pause after them
+        input("\nPress Enter to continue...")
+
+
+def menu(func):
+    """Decorator for functions that open a sub-menu (no 'Press Enter' after leaving it)."""
+    func.is_menu = True
+    return func
+
+
+def submenu(s, user, title, options):
+    """A sub-menu that stays open until 0. options: list of (label, function(s, user))."""
+    while True:
+        action = choose(title, options)
+        if action is None:
+            return
+        run_safely(s, action, user)
 
 
 def choose(title, options):
