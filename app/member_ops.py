@@ -206,4 +206,45 @@ def log_metric(s, user):
     ok(f"Saved at {metric.recorded_at:%Y-%m-%d %H:%M} (entry ID {metric.metric_id}).")
 
 
+# ---------- M3: Health History ----------
+# Spec 2.1: "Log multiple metric entries; do not overwrite. Must support
+# time-stamped entries."
+
+@menu
+def health_menu(s, user):
+    submenu(s, user, "Health history  (q cancels an action)", [
+        ("View my health history", view_history),
+        ("Log a new entry", log_metric),  # same function as in M2: always INSERT, never UPDATE
+    ])
+
+
+def view_history(s, user):
+    # ORM query, newest first. Uses the index idx_health_metric_member_time
+    # on (member_id, recorded_at).
+    rows = s.scalars(
+        select(HealthMetric)
+        .where(HealthMetric.member_id == user.member_id)
+        .order_by(HealthMetric.recorded_at.desc())
+    ).all()
+
+    heading(f"Health history for {user.first_name} {user.last_name}  ({len(rows)} entries, newest first)")
+    if not rows:
+        print("  No entries yet. Choose 'Log a new entry' to add your first one.")
+        return
+    print_table(["Recorded at", "Weight (kg)", "Height (cm)", "Heart rate (bpm)", "Body fat (%)"],
+                [[f"{m.recorded_at:%Y-%m-%d %H:%M}", m.weight_kg, m.height_cm, m.heart_rate_bpm, m.body_fat_pct]
+                 for m in rows])
+
+    # Progress: first vs latest entry that has each value (entries can skip values)
+    print()
+    for label, field, unit in (("Weight", "weight_kg", "kg"), ("Body fat", "body_fat_pct", "%"),
+                               ("Heart rate", "heart_rate_bpm", "bpm")):
+        with_value = [m for m in rows if getattr(m, field) is not None]
+        if len(with_value) >= 2:
+            first, last = with_value[-1], with_value[0]
+            change = getattr(last, field) - getattr(first, field)
+            print(f"  {label}: {getattr(first, field)} -> {getattr(last, field)} {unit}  "
+                  f"({change:+} since {first.recorded_at:%Y-%m-%d})")
+
+
 # ===== MAHSA: M5 =====
