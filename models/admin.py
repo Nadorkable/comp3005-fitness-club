@@ -14,8 +14,8 @@ class AdminStaff(Base):
 
     invoices: Mapped[list["Invoice"]] = relationship(back_populates="admin")
 
-    # Mahsa: uncomment once GroupClass exists in models/classes.py
-    # classes: Mapped[list["GroupClass"]] = relationship(back_populates="admin")
+    # 1:N: the classes this admin scheduled (Mahsa's models/classes.py)
+    classes: Mapped[list["GroupClass"]] = relationship(back_populates="admin")
 
     def __repr__(self):
         return f"<AdminStaff {self.admin_id} {self.first_name} {self.last_name}>"
