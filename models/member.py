@@ -28,8 +28,8 @@ class Member(Base):
     )
     invoices: Mapped[list["Invoice"]] = relationship(back_populates="member")
 
-    # Mahsa: uncomment once ClassRegistration exists in models/classes.py
-    # registrations: Mapped[list["ClassRegistration"]] = relationship(back_populates="member")
+    # M:N with GroupClass through ClassRegistration (Mahsa's models/classes.py)
+    registrations: Mapped[list["ClassRegistration"]] = relationship(back_populates="member")
 
     def __repr__(self):
         return f"<Member {self.member_id} {self.first_name} {self.last_name}>"

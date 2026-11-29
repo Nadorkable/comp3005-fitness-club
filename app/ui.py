@@ -35,9 +35,12 @@ def ask_decimal(prompt, required=True):
         if not value:
             return None
         try:
-            return Decimal(value)
+            number = Decimal(value)
         except InvalidOperation:
-            print("  Please enter a number, e.g. 62.5")
+            number = None
+        if number is not None and number.is_finite():  # rejects "nan" and "inf"
+            return number
+        print("  Please enter a number, e.g. 62.5")
 
 
 def ask_date(prompt, required=True):
