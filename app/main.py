@@ -5,11 +5,10 @@
 # email lookup in member / trainer / admin_staff (no passwords, see report).
 
 from sqlalchemy import func, select
-from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 
 from app import admin_ops, member_ops
 from app.db import SessionLocal
-from app.ui import Cancel, ask, choose, error, heading
+from app.ui import Cancel, ask, choose, error, heading, run_safely
 from models import AdminStaff, Member
 
 try:  # Mahsa's model, added on her branch
@@ -66,20 +65,9 @@ def admin_actions():
 
 
 def run_action(s, action, user):
-    """Runs one menu action. A failed action is rolled back and never crashes the app."""
-    try:
-        action(s, user)
-        # End the transaction even for read-only actions, so the app never sits
-        # "idle in transaction" at a menu (that blocks setup_db and pgAdmin).
-        s.commit()
-    except Cancel:
-        s.rollback()
-        print("  Cancelled.")
-    except (SQLAlchemyError, DBAPIError) as e:
-        s.rollback()
-        detail = str(getattr(e, "orig", e)).splitlines()[0]
-        error(f"Database rejected the action: {detail}")
-    input("\nPress Enter to continue...")
+    """Runs one menu action. A failed action is rolled back and never crashes the app
+    (see run_safely in app/ui.py)."""
+    run_safely(s, action, user)
 
 
 def role_loop(s, user, title, actions):
