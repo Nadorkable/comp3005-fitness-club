@@ -248,3 +248,123 @@ def view_history(s, user):
 
 
 # ===== MAHSA: M5 =====
+# (Mahsa's imports are here, inside her own section, so the two sections never clash in Git)
+from datetime import datetime
+
+from models import ClassRegistration, GroupClass
+
+
+# ---------- M5: Group Class Registration ----------
+# Spec 2.1: "Register for scheduled classes if capacity permits."
+
+@menu
+def class_registration_menu(s, user):
+    submenu(s, user, "Group classes  (q cancels an action)", [
+        ("Browse upcoming classes", browse_classes),
+        ("Register for a class", register_for_class),
+        ("My classes", my_classes),
+        ("Unregister from a class", unregister_from_class),
+    ])
+
+
+def upcoming_classes(s):
+    # Scheduled classes that haven't started yet, in time order
+    return s.scalars(
+        select(GroupClass)
+        .where(GroupClass.status == "scheduled", GroupClass.start_time > datetime.now())
+        .order_by(GroupClass.start_time)
+    ).all()
+
+
+def spots_left(c):
+    # c.registrations is loaded eagerly (lazy="selectin" in the model)
+    return c.capacity - len(c.registrations)
+
+
+def print_classes(classes):
+    print_table(["ID", "Class", "Start", "End", "Trainer", "Room", "Spots left"],
+                [[c.class_id, c.name, f"{c.start_time:%Y-%m-%d %H:%M}", f"{c.end_time:%H:%M}",
+                  f"{c.trainer.first_name} {c.trainer.last_name}", c.room.name,
+                  "FULL" if spots_left(c) <= 0 else f"{spots_left(c)}/{c.capacity}"] for c in classes])
+
+
+def browse_classes(s, user):
+    heading("Upcoming group classes")
+    print_classes(upcoming_classes(s))
+
+
+def register_for_class(s, user):
+    heading("Register for a class")
+    print_classes(upcoming_classes(s))
+    c = s.get(GroupClass, ask_int("Class ID"))  # ORM lookup by primary key
+
+    # Every rule is checked here with a clear message; UNIQUE(member_id, class_id)
+    # in the database is the second line of defence against registering twice.
+    if c is None:
+        error("There is no class with that ID.")
+        return
+    if c.status == "cancelled":
+        error(f"'{c.name}' has been cancelled.")
+        return
+    if c.start_time <= datetime.now():
+        error(f"'{c.name}' has already started or is in the past.")
+        return
+    if any(r.member_id == user.member_id for r in c.registrations):
+        error(f"You are already registered for '{c.name}'.")
+        return
+    if spots_left(c) <= 0:
+        error(f"'{c.name}' is full ({c.capacity}/{c.capacity}).")
+        return
+
+    # ORM insert into the M:N table class_registration
+    s.add(ClassRegistration(member_id=user.member_id, class_id=c.class_id))
+    try:
+        s.commit()
+    except IntegrityError:
+        s.rollback()
+        error(f"You are already registered for '{c.name}'.")
+        return
+    s.refresh(c)  # reload the registrations to show the new number of spots
+    ok(f"Registered for '{c.name}' on {c.start_time:%Y-%m-%d %H:%M}. Spots left: {spots_left(c)}/{c.capacity}.")
+
+
+def my_registrations(s, user):
+    return s.scalars(
+        select(ClassRegistration)
+        .join(ClassRegistration.group_class)
+        .where(ClassRegistration.member_id == user.member_id)
+        .order_by(GroupClass.start_time)
+    ).all()
+
+
+def my_classes(s, user):
+    heading(f"Classes for {user.first_name} {user.last_name}")
+    now = datetime.now()
+    rows = []
+    for r in my_registrations(s, user):
+        c = r.group_class
+        when = "cancelled" if c.status == "cancelled" else ("past" if c.start_time < now else "upcoming")
+        rows.append([c.class_id, c.name, f"{c.start_time:%Y-%m-%d %H:%M}", c.room.name, when])
+    print_table(["ID", "Class", "Start", "Room", "Status"], rows)
+
+
+def unregister_from_class(s, user):
+    heading("Unregister from a class")
+    now = datetime.now()
+    upcoming = [r for r in my_registrations(s, user)
+                if r.group_class.status == "scheduled" and r.group_class.start_time > now]
+    if not upcoming:
+        print("  You are not registered for any upcoming class.")
+        return
+    print_table(["ID", "Class", "Start"],
+                [[r.group_class.class_id, r.group_class.name, f"{r.group_class.start_time:%Y-%m-%d %H:%M}"]
+                 for r in upcoming])
+    class_id = ask_int("Class ID to unregister from")
+    reg = next((r for r in upcoming if r.class_id == class_id), None)
+    if reg is None:
+        error("You are not registered for an upcoming class with that ID.")
+        return
+    name = reg.group_class.name
+    s.delete(reg)  # ORM delete -> DELETE FROM class_registration ...
+    s.commit()
+    ok(f"Unregistered from '{name}'.")
