@@ -1,11 +1,12 @@
 # The VIEW: member_dashboard (one row per member, used by M4 Dashboard).
-# A view is a saved query, so it is created with raw SQL through text(); the ORM
-# has no CREATE VIEW. The rest of the app stays ORM-based.
+# A view is a saved query. The ORM has no CREATE VIEW, so setup_db creates (and drops)
+# it with raw SQL through text(). The app READS it through SQLAlchemy, using the
+# member_dashboard Table object below, like every other query.
 #
 # Spec 2.1 Dashboard: "Show latest health stats, active goals, past class count,
 # upcoming sessions."
 
-from sqlalchemy import inspect, text
+from sqlalchemy import Column, DateTime, Integer, MetaData, Numeric, String, Table, inspect, text
 
 VIEW_SQL = """
 CREATE OR REPLACE VIEW member_dashboard AS
@@ -41,6 +42,25 @@ LEFT JOIN LATERAL (
 """
 
 NEEDED_TABLES = {"member", "health_metric", "fitness_goal", "group_class", "class_registration"}
+
+
+# How the app reads the view: a Table object on its OWN MetaData (not Base.metadata),
+# so create_all() never tries to create "member_dashboard" as a real table.
+view_metadata = MetaData()
+member_dashboard = Table(
+    "member_dashboard", view_metadata,
+    Column("member_id", Integer, primary_key=True),
+    Column("first_name", String),
+    Column("last_name", String),
+    Column("weight_kg", Numeric),
+    Column("height_cm", Numeric),
+    Column("heart_rate_bpm", Integer),
+    Column("body_fat_pct", Numeric),
+    Column("last_metric_at", DateTime),
+    Column("active_goals", Integer),
+    Column("past_classes", Integer),
+    Column("upcoming_classes", Integer),
+)
 
 
 def create_view(engine):

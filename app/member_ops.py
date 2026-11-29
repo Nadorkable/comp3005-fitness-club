@@ -8,7 +8,8 @@ from sqlalchemy.exc import IntegrityError
 
 from app.ui import (ask, ask_date, ask_decimal, ask_int, error, heading, menu, ok,
                     print_table, submenu)
-from models import FitnessGoal, HealthMetric, Member
+from app.db_view import member_dashboard
+from models import ClassRegistration, FitnessGoal, GroupClass, HealthMetric, Member
 
 
 # ===== NADA: M1-M4 =====
@@ -245,6 +246,52 @@ def view_history(s, user):
             change = getattr(last, field) - getattr(first, field)
             print(f"  {label}: {getattr(first, field)} -> {getattr(last, field)} {unit}  "
                   f"({change:+} since {first.recorded_at:%Y-%m-%d})")
+
+
+# ---------- M4: Dashboard ----------
+# Spec 2.1: "Dashboard: Show latest health stats, active goals, past class count,
+# upcoming sessions."  The summary row comes from the VIEW member_dashboard.
+
+def dashboard(s, user):
+    # One row from the view, read through SQLAlchemy (select on the Table object)
+    row = s.execute(select(member_dashboard).where(member_dashboard.c.member_id == user.member_id)).mappings().first()
+    if row is None:
+        error("Your dashboard could not be loaded.")
+        return
+
+    heading(f"Dashboard for {row['first_name']} {row['last_name']}")
+
+    print("  Latest health stats:")
+    if row["last_metric_at"] is None:
+        print("    No metrics yet. Log your first entry under 'Health history'.")
+    else:
+        parts = [f"{label} {row[col]} {unit}" for label, col, unit in
+                 (("weight", "weight_kg", "kg"), ("height", "height_cm", "cm"),
+                  ("heart rate", "heart_rate_bpm", "bpm"), ("body fat", "body_fat_pct", "%"))
+                 if row[col] is not None]
+        print(f"    {row['last_metric_at']:%Y-%m-%d %H:%M}: " + ", ".join(parts))
+
+    print(f"\n  Active goals ({row['active_goals']}):")
+    goals = s.scalars(select(FitnessGoal)
+                      .where(FitnessGoal.member_id == user.member_id, FitnessGoal.status == "active")
+                      .order_by(FitnessGoal.target_date)).all()
+    if not goals:
+        print("    None. Add one under 'Profile & fitness goals'.")
+    for g in goals:
+        by = f" by {g.target_date}" if g.target_date else ""
+        print(f"    - {g.goal_type}: {g.target_value} {g.unit}{by}")
+
+    print(f"\n  Group classes: {row['past_classes']} attended, {row['upcoming_classes']} upcoming")
+    upcoming = s.scalars(select(GroupClass)
+                         .join(ClassRegistration, ClassRegistration.class_id == GroupClass.class_id)
+                         .where(ClassRegistration.member_id == user.member_id,
+                                GroupClass.status == "scheduled", GroupClass.start_time >= func.now())
+                         .order_by(GroupClass.start_time).limit(3)).all()
+    if upcoming:
+        print("  Next up:")
+        print_table(["Class", "When", "Room", "Trainer"],
+                    [[c.name, f"{c.start_time:%a %Y-%m-%d %H:%M}", c.room.name,
+                      f"{c.trainer.first_name} {c.trainer.last_name}"] for c in upcoming])
 
 
 # ===== MAHSA: M5 =====
