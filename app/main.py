@@ -69,6 +69,9 @@ def run_action(s, action, user):
     """Runs one menu action. A failed action is rolled back and never crashes the app."""
     try:
         action(s, user)
+        # End the transaction even for read-only actions, so the app never sits
+        # "idle in transaction" at a menu (that blocks setup_db and pgAdmin).
+        s.commit()
     except Cancel:
         s.rollback()
         print("  Cancelled.")
@@ -98,6 +101,7 @@ def login(s, model, role_name):
     except Cancel:
         return None
     user = s.scalar(select(model).where(func.lower(model.email) == email.lower()))
+    s.commit()  # close the login query's transaction before showing the menu
     if user is None:
         error(f"No {role_name.lower()} with email '{email}'.")
     return user
