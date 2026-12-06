@@ -41,6 +41,7 @@ def availability_menu(s, user):
         ("List my upcoming slots", list_slots),
         ("Add a slot", add_slot),
         ("Delete a slot", delete_slot),
+        ("Edit a slot", edit_slot),
     ])
 
 
@@ -104,6 +105,62 @@ def delete_slot(s, user):
     ok(f"Deleted the slot {fmt(slot.start_ts)} to {fmt(slot.end_ts)}.")
 
 
+def ask_new_time(prompt, current):
+    """Asks for a date/time; Enter keeps the current one."""
+    while True:
+        value = ask(f"{prompt} [{fmt(current)}] (YYYY-MM-DD HH:MM)", required=False)
+        if not value:
+            return current
+        try:
+            return datetime.strptime(value, "%Y-%m-%d %H:%M")
+        except ValueError:
+            print("  Invalid date/time. Use the format YYYY-MM-DD HH:MM, e.g. 2026-12-01 14:30.")
+
+
+def edit_slot(s, user):
+    heading("Edit an availability slot  (press Enter to keep the current value)")
+    slots = upcoming_slots(s, user)
+    if not slots:
+        print("  You have no upcoming slots.")
+        return
+    print_slots(slots)
+    pick = ask_int("Slot # to edit")
+    if not 1 <= pick <= len(slots):
+        error("There is no slot with that number.")
+        return
+    slot = slots[pick - 1]
+    start = ask_new_time("New start", slot.start_ts)
+    end = ask_new_time("New end", slot.end_ts)
+    if end <= start:
+        error("The end must be after the start.")
+        return
+    if end <= datetime.now():
+        error("The slot must still be in the future.")
+        return
+    # Every class taught inside the old slot must still fit inside the new one
+    taught = s.scalars(select(GroupClass).where(GroupClass.trainer_id == user.trainer_id,
+                                                GroupClass.status == "scheduled",
+                                                GroupClass.start_time >= slot.start_ts,
+                                                GroupClass.end_time <= slot.end_ts)).all()
+    for c in taught:
+        if not (start <= c.start_time and c.end_time <= end):
+            error(f"You teach '{c.name}' at {fmt(c.start_time)}-{c.end_time:%H:%M}, so the slot must still cover it.")
+            return
+
+    # ORM update. The trigger also runs on UPDATE, so a new overlap is rejected by the database.
+    slot.start_ts, slot.end_ts = start, end
+    try:
+        s.commit()
+    except DBAPIError as e:
+        s.rollback()
+        if "overlaps" in str(e.orig):
+            error("The new times overlap one of your other slots, so the database trigger rejected it.")
+        else:
+            error(f"Database rejected the change: {str(e.orig).splitlines()[0]}")
+        return
+    ok(f"Slot changed to {fmt(start)} to {fmt(end)}.")
+
+
 # ---------- T2: Schedule View ----------
 # Spec 2.2: "See assigned PT sessions and classes."
 
@@ -158,12 +215,9 @@ def member_lookup(s, user):
     ).all()
 
     if not members:
-        # Say whether the name exists at all, but never show another trainer's client
-        exists = s.scalar(select(Member.member_id).where(name_matches).limit(1))
-        if exists:
-            error(f"No member in your classes matches '{q}'. Trainers can only look up their own clients.")
-        else:
-            error(f"No member matches '{q}'.")
+        # Same message whether or not the name exists elsewhere, so a trainer can't
+        # find out anything about members who aren't their clients
+        error(f"No member in your classes matches '{q}'. Trainers can only look up their own clients.")
         return
     print(f"  {len(members)} member(s) found:")
 
