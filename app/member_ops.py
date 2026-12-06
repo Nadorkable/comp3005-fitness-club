@@ -18,19 +18,22 @@ from models import ClassRegistration, FitnessGoal, GroupClass, HealthMetric, Mem
 # Spec 2.1: "Create a new member with unique email and basic profile info."
 
 def valid_email(email):
-    # Simple shape check: something@something.something, no spaces
-    name, at, domain = email.partition("@")
-    return bool(name) and at == "@" and "." in domain and " " not in email
+    # Simple shape check: exactly one @, something before it, a dot inside the
+    # domain (not at its start or end), and no spaces. e.g. "a@@x.com" is rejected.
+    if email.count("@") != 1 or " " in email:
+        return False
+    name, domain = email.split("@")
+    return bool(name) and "." in domain.strip(".") and not domain.startswith(".") and not domain.endswith(".")
 
 
 def register(s, user=None):
     heading("Register as a new member  (type q at any prompt to cancel)")
 
-    first_name = ask("First name")
-    last_name = ask("Last name")
+    first_name = ask("First name", max_len=50)   # lengths match the VARCHAR columns
+    last_name = ask("Last name", max_len=50)
 
     while True:
-        email = ask("Email").lower()
+        email = ask("Email", max_len=120).lower()
         if not valid_email(email):
             error("That doesn't look like an email address (example: name@example.com).")
             continue
@@ -48,8 +51,8 @@ def register(s, user=None):
             continue
         break
 
-    gender = ask("Gender (optional, press Enter to skip)", required=False) or None
-    phone = ask("Phone (optional, press Enter to skip)", required=False) or None
+    gender = ask("Gender (optional, press Enter to skip)", required=False, max_len=20) or None
+    phone = ask("Phone (optional, press Enter to skip)", required=False, max_len=20) or None
 
     # ORM insert: SQLAlchemy turns this object into INSERT INTO member (...)
     member = Member(first_name=first_name, last_name=last_name, email=email,
@@ -77,6 +80,7 @@ def profile_menu(s, user):
         ("View my profile", view_profile),
         ("Update personal details", update_details),
         ("Add a fitness goal", add_goal),
+        ("Edit a goal (target value / target date)", edit_goal),
         ("Mark a goal achieved / abandoned", update_goal_status),
         ("Log new health metrics", log_metric),
     ])
@@ -103,14 +107,18 @@ def view_profile(s, user):
 
 def update_details(s, user):
     m = s.get(Member, user.member_id)
-    heading("Update personal details  (press Enter to keep the current value)")
+    heading("Update personal details  (Enter keeps the current value, '-' clears phone or gender)")
 
-    first = ask(f"First name [{m.first_name}]", required=False)
-    last = ask(f"Last name [{m.last_name}]", required=False)
-    email = ask(f"Email [{m.email}]", required=False).lower()
-    phone = ask(f"Phone [{m.phone or '-'}]", required=False)
-    gender = ask(f"Gender [{m.gender or '-'}]", required=False)
+    first = ask(f"First name [{m.first_name}]", required=False, max_len=50)
+    last = ask(f"Last name [{m.last_name}]", required=False, max_len=50)
+    email = ask(f"Email [{m.email}]", required=False, max_len=120).lower()
+    phone = ask(f"Phone [{m.phone or '-'}]", required=False, max_len=20)
+    gender = ask(f"Gender [{m.gender or '-'}]", required=False, max_len=20)
+    dob = ask_date(f"Date of birth [{m.date_of_birth}]", required=False)
 
+    if dob and dob >= date.today():
+        error("Date of birth must be in the past. Nothing was changed.")
+        return
     if email and email != m.email:
         if not valid_email(email):
             error("That doesn't look like an email address. Nothing was changed.")
@@ -125,7 +133,13 @@ def update_details(s, user):
     # ORM update: change the attributes, commit() sends the UPDATE statement
     changed = []
     for field, value in (("first_name", first), ("last_name", last), ("email", email),
-                         ("phone", phone), ("gender", gender)):
+                         ("phone", phone), ("gender", gender), ("date_of_birth", dob)):
+        if value == "-" and field in ("phone", "gender"):   # '-' clears an optional field
+            value = None
+            if getattr(m, field) is not None:
+                setattr(m, field, None)
+                changed.append(field)
+            continue
         if value and value != getattr(m, field):
             setattr(m, field, value)
             changed.append(field)
@@ -145,9 +159,9 @@ def add_goal(s, user):
     m = s.get(Member, user.member_id)
     heading("Add a fitness goal")
     print("  Examples: target weight (kg), body fat (%), resting heart rate (bpm)")
-    goal_type = ask("Goal type")
-    target = ask_decimal("Target value")
-    unit = ask("Unit (e.g. kg, %, bpm)")
+    goal_type = ask("Goal type", max_len=50)
+    target = ask_decimal("Target value", places=2)   # NUMERIC(6,2)
+    unit = ask("Unit (e.g. kg, %, bpm)", max_len=10)
     start = ask_date("Start date (Enter = today)", required=False) or date.today()
     target_date = ask_date("Target date (Enter = none)", required=False)
 
@@ -162,6 +176,42 @@ def add_goal(s, user):
     s.commit()  # CHECK constraints (target > 0, dates) are enforced by the database too
     s.refresh(goal)  # load the status the database filled in (DEFAULT 'active')
     ok(f"Goal added (goal ID {goal.goal_id}, status '{goal.status}').")
+
+
+def pick_goal(s, user, title):
+    goals = sorted(s.get(Member, user.member_id).goals, key=lambda g: g.goal_id)
+    heading(title)
+    if not goals:
+        print("  You have no goals yet. Add one first.")
+        return None
+    print_goals(goals)
+    pick = ask_int("Goal #")
+    if not 1 <= pick <= len(goals):
+        error("There is no goal with that number.")
+        return None
+    return goals[pick - 1]
+
+
+def edit_goal(s, user):
+    goal = pick_goal(s, user, "Edit a goal  (press Enter to keep the current value)")
+    if goal is None:
+        return
+    target = ask_decimal(f"Target value [{goal.target_value} {goal.unit}]", required=False, places=2)
+    target_date = ask_date(f"Target date [{goal.target_date or '-'}]", required=False)
+    if target_date and target_date < goal.start_date:
+        error(f"The target date ({target_date}) can't be before the start date ({goal.start_date}).")
+        return
+    if target is None and target_date is None:
+        print("  Nothing to change.")
+        return
+    # ORM update: change the attributes, commit() sends the UPDATE
+    if target is not None:
+        goal.target_value = target
+    if target_date is not None:
+        goal.target_date = target_date
+    s.commit()  # CHECK target_value > 0 is enforced by the database
+    ok(f"Goal '{goal.goal_type}' is now {goal.target_value} {goal.unit}"
+       + (f" by {goal.target_date}." if goal.target_date else "."))
 
 
 def update_goal_status(s, user):
@@ -188,10 +238,11 @@ def update_goal_status(s, user):
 
 def log_metric(s, user):
     heading("Log new health metrics  (press Enter to skip a value)")
-    weight = ask_decimal("Weight (kg)", required=False)
-    height = ask_decimal("Height (cm)", required=False)
-    heart_rate = ask_decimal("Resting heart rate (bpm)", required=False)
-    body_fat = ask_decimal("Body fat (%)", required=False)
+    # decimal places match the columns, so PostgreSQL never silently rounds a value
+    weight = ask_decimal("Weight (kg)", required=False, places=2)        # NUMERIC(5,2)
+    height = ask_decimal("Height (cm)", required=False, places=2)        # NUMERIC(5,2)
+    heart_rate = ask_decimal("Resting heart rate (bpm)", required=False, places=0)  # INTEGER
+    body_fat = ask_decimal("Body fat (%)", required=False, places=1)     # NUMERIC(4,1)
     if all(v is None for v in (weight, height, heart_rate, body_fat)):
         error("Enter at least one value.")
         return
@@ -261,7 +312,7 @@ def dashboard(s, user):
 
     heading(f"Dashboard for {row['first_name']} {row['last_name']}")
 
-    print("  Latest health stats:")
+    print("  Latest health entry:")
     if row["last_metric_at"] is None:
         print("    No metrics yet. Log your first entry under 'Health history'.")
     else:
@@ -281,11 +332,11 @@ def dashboard(s, user):
         by = f" by {g.target_date}" if g.target_date else ""
         print(f"    - {g.goal_type}: {g.target_value} {g.unit}{by}")
 
-    print(f"\n  Group classes: {row['past_classes']} attended, {row['upcoming_classes']} upcoming")
+    print(f"\n  Group classes: {row['past_classes']} past, {row['upcoming_classes']} upcoming")
     upcoming = s.scalars(select(GroupClass)
                          .join(ClassRegistration, ClassRegistration.class_id == GroupClass.class_id)
                          .where(ClassRegistration.member_id == user.member_id,
-                                GroupClass.status == "scheduled", GroupClass.start_time >= func.now())
+                                GroupClass.status == "scheduled", GroupClass.start_time > func.now())
                          .order_by(GroupClass.start_time).limit(3)).all()
     if upcoming:
         print("  Next up:")
@@ -321,6 +372,18 @@ def upcoming_classes(s):
         .where(GroupClass.status == "scheduled", GroupClass.start_time > datetime.now())
         .order_by(GroupClass.start_time)
     ).all()
+
+
+def member_clash(s, member_id, start, end, exclude_class_id=None):
+    """The member's scheduled class that overlaps [start, end), or None.
+    Also used by A2/A3 when an admin moves a class to a new time."""
+    query = (select(GroupClass)
+             .join(ClassRegistration, ClassRegistration.class_id == GroupClass.class_id)
+             .where(ClassRegistration.member_id == member_id, GroupClass.status == "scheduled",
+                    GroupClass.start_time < end, GroupClass.end_time > start))
+    if exclude_class_id is not None:
+        query = query.where(GroupClass.class_id != exclude_class_id)
+    return s.scalar(query.limit(1))
 
 
 def spots_left(c):
@@ -362,6 +425,13 @@ def register_for_class(s, user):
     if spots_left(c) <= 0:
         error(f"'{c.name}' is full ({c.capacity}/{c.capacity}).")
         return
+    # A member can't be in two scheduled classes at overlapping times
+    # (two intervals overlap when start < other end AND end > other start)
+    clash = member_clash(s, user.member_id, c.start_time, c.end_time)
+    if clash:
+        error(f"You're already booked for '{clash.name}' ({clash.start_time:%Y-%m-%d %H:%M}-"
+              f"{clash.end_time:%H:%M}) at that time.")
+        return
 
     # ORM insert into the M:N table class_registration
     s.add(ClassRegistration(member_id=user.member_id, class_id=c.class_id))
@@ -390,7 +460,8 @@ def my_classes(s, user):
     rows = []
     for r in my_registrations(s, user):
         c = r.group_class
-        when = "cancelled" if c.status == "cancelled" else ("past" if c.start_time < now else "upcoming")
+        when = ("cancelled" if c.status == "cancelled" else "past" if c.end_time <= now
+                else "in progress" if c.start_time <= now else "upcoming")
         rows.append([c.class_id, c.name, f"{c.start_time:%Y-%m-%d %H:%M}", c.room.name, when])
     print_table(["ID", "Class", "Start", "Room", "Status"], rows)
 

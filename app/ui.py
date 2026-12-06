@@ -10,26 +10,37 @@ class Cancel(Exception):
     """Raised when the user types 'q' at a prompt, to back out of an action."""
 
 
-def ask(prompt, required=True):
+def ask(prompt, required=True, max_len=None):
+    """max_len matches the column's VARCHAR size, so too-long text gets a clear message."""
     while True:
         value = input(f"{prompt}: ").strip()
         if value.lower() == "q":
             raise Cancel()
+        if max_len is not None and len(value) > max_len:
+            print(f"  That's too long (at most {max_len} characters).")
+            continue
         if value or not required:
             return value
         print("  This field is required (or type q to cancel).")
 
 
+def is_number(text):
+    # Only plain ASCII digits: str.isdigit() also accepts characters like "²" that int() can't read
+    return text.isascii() and text.isdigit()
+
+
 def ask_int(prompt):
     while True:
         value = ask(prompt)
-        if value.isdigit():
+        if is_number(value):
             return int(value)
         print("  Please enter a whole number.")
 
 
-def ask_decimal(prompt, required=True):
-    """Reads a number like 62.5. Range checks are left to the database CHECK constraints."""
+def ask_decimal(prompt, required=True, places=None):
+    """Reads a number like 62.5. places = the most decimal places allowed (2 for money,
+    0 for whole numbers), so nothing is silently rounded when PostgreSQL stores it.
+    Range checks (e.g. > 0) are left to the database CHECK constraints."""
     while True:
         value = ask(prompt, required)
         if not value:
@@ -38,9 +49,14 @@ def ask_decimal(prompt, required=True):
             number = Decimal(value)
         except InvalidOperation:
             number = None
-        if number is not None and number.is_finite():  # rejects "nan" and "inf"
-            return number
-        print("  Please enter a number, e.g. 62.5")
+        if number is None or not number.is_finite():  # rejects text, "nan" and "inf"
+            print("  Please enter a number, e.g. 62.5")
+            continue
+        if places is not None and number.normalize().as_tuple().exponent < -places:
+            print("  Please enter a whole number." if places == 0
+                  else f"  Use at most {places} decimal place{'s' if places > 1 else ''}, e.g. {Decimal(1).scaleb(-places)}")
+            continue
+        return number
 
 
 def ask_date(prompt, required=True):
@@ -92,8 +108,8 @@ def print_table(headers, rows):
 
 
 def run_safely(s, action, *args):
-    """Runs one action. On cancel or a database error it rolls back and explains,
-    so a failed action never crashes the app."""
+    """Runs one action. On a cancel or any error it rolls back the transaction and
+    explains what happened, then returns to the menu."""
     try:
         action(s, *args)
         s.commit()  # also ends read-only transactions (never sit "idle in transaction")
@@ -104,6 +120,9 @@ def run_safely(s, action, *args):
         s.rollback()
         detail = str(getattr(e, "orig", e)).splitlines()[0]
         error(f"Database rejected the action: {detail}")
+    except Exception as e:  # anything unexpected: undo and stay in the app
+        s.rollback()
+        error(f"Something went wrong ({type(e).__name__}: {e}). Nothing was saved.")
     if not getattr(action, "is_menu", False):  # sub-menus don't need a pause after them
         input("\nPress Enter to continue...")
 
@@ -133,6 +152,6 @@ def choose(title, options):
         pick = input("Choose: ").strip()
         if pick == "0":
             return None
-        if pick.isdigit() and 1 <= int(pick) <= len(options):
+        if is_number(pick) and 1 <= int(pick) <= len(options):
             return options[int(pick) - 1][1]
         print("  Not a valid option.")

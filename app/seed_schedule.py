@@ -72,7 +72,10 @@ def seed_schedule(s):
 
     # ----- Registrations (M:N between members and classes) -----
     def register(email, group):
-        group.registrations.append(ClassRegistration(member=members[email]))
+        # registered_at: now, or the day before the class if the class is already over,
+        # so nobody is shown registering after a class took place
+        when = min(datetime.now(), group.start_time - timedelta(days=1))
+        group.registrations.append(ClassRegistration(member=members[email], registered_at=when))
 
     register("sara.ahmed@example.com", morning_yoga)
     register("noor.haddad@example.com", morning_yoga)

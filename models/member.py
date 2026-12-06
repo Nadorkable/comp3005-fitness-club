@@ -28,8 +28,12 @@ class Member(Base):
     )
     invoices: Mapped[list["Invoice"]] = relationship(back_populates="member")
 
-    # M:N with GroupClass through ClassRegistration (Mahsa's models/classes.py)
-    registrations: Mapped[list["ClassRegistration"]] = relationship(back_populates="member")
+    # M:N with GroupClass through ClassRegistration (Mahsa's models/classes.py).
+    # cascade + passive_deletes match the FK's ON DELETE CASCADE, so deleting a member
+    # through the ORM deletes their registrations instead of trying to set member_id NULL.
+    registrations: Mapped[list["ClassRegistration"]] = relationship(
+        back_populates="member", cascade="all, delete-orphan", passive_deletes=True
+    )
 
     def __repr__(self):
         return f"<Member {self.member_id} {self.first_name} {self.last_name}>"
@@ -72,6 +76,13 @@ class HealthMetric(Base):
         CheckConstraint("heart_rate_bpm > 0", name="ck_metric_hr_pos"),
         CheckConstraint(
             "body_fat_pct > 0 AND body_fat_pct < 100", name="ck_metric_bodyfat_range"
+        ),
+        # Each value may be empty, but an entry must record at least one of them
+        # (the CHECKs above let NULL through, so this one is needed too).
+        CheckConstraint(
+            "weight_kg IS NOT NULL OR height_cm IS NOT NULL OR "
+            "heart_rate_bpm IS NOT NULL OR body_fat_pct IS NOT NULL",
+            name="ck_metric_at_least_one",
         ),
         # The INDEX: "latest metric for member X" is used by the dashboard and the
         # trainer member lookup, so Postgres can jump straight to it.

@@ -49,6 +49,7 @@ class InvoiceLineItem(Base):
     __tablename__ = "invoice_line_item"
     __table_args__ = (
         CheckConstraint("quantity > 0", name="ck_item_qty_pos"),
+        CheckConstraint("line_no > 0", name="ck_item_line_no_pos"),  # lines are numbered 1, 2, 3 ...
         CheckConstraint("unit_price >= 0", name="ck_item_price_nonneg"),
         CheckConstraint(
             "service_type IN ('membership', 'class', 'pt_session', 'other')",

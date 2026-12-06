@@ -10,7 +10,7 @@ from sqlalchemy.exc import DBAPIError
 
 from app.ui import (ask, ask_datetime, ask_int, error, heading, menu, ok, print_table,
                     submenu)
-from models import FitnessGoal, GroupClass, HealthMetric, Member, TrainerAvailability
+from models import ClassRegistration, FitnessGoal, GroupClass, HealthMetric, Member, TrainerAvailability
 
 
 def fmt(ts):
@@ -131,24 +131,39 @@ def schedule_view(s, user):
 
 # ---------- T3: Member Lookup ----------
 # Spec 2.2: "Search by name (case-insensitive) and view current goal and last metric.
-# No editing rights."
+# No editing rights."  Problem statement: trainers may not access information
+# unrelated to their assigned clients, so a trainer only sees members registered
+# in one of their own (non-cancelled) classes.
+
+def my_client_ids(user):
+    # Subquery: members registered in any scheduled class this trainer teaches
+    return (select(ClassRegistration.member_id)
+            .join(GroupClass, GroupClass.class_id == ClassRegistration.class_id)
+            .where(GroupClass.trainer_id == user.trainer_id, GroupClass.status == "scheduled"))
+
 
 def member_lookup(s, user):
-    heading("Member lookup  (read-only)")
+    heading("Member lookup  (read-only, your clients only)")
     q = ask("Search by first or last name")
 
     # ilike = case-insensitive LIKE, so "SARA" finds "Sara". Also matches "sara ahmed".
     pattern = f"%{q}%"
     full_name = Member.first_name + " " + Member.last_name
+    name_matches = or_(Member.first_name.ilike(pattern), Member.last_name.ilike(pattern),
+                       full_name.ilike(pattern))
     members = s.scalars(
         select(Member)
-        .where(or_(Member.first_name.ilike(pattern), Member.last_name.ilike(pattern),
-                   full_name.ilike(pattern)))
+        .where(name_matches, Member.member_id.in_(my_client_ids(user)))
         .order_by(Member.last_name, Member.first_name)
     ).all()
 
     if not members:
-        error(f"No member matches '{q}'.")
+        # Say whether the name exists at all, but never show another trainer's client
+        exists = s.scalar(select(Member.member_id).where(name_matches).limit(1))
+        if exists:
+            error(f"No member in your classes matches '{q}'. Trainers can only look up their own clients.")
+        else:
+            error(f"No member matches '{q}'.")
         return
     print(f"  {len(members)} member(s) found:")
 
@@ -162,9 +177,18 @@ def member_lookup(s, user):
         last = s.scalar(
             select(HealthMetric)
             .where(HealthMetric.member_id == m.member_id)
-            .order_by(HealthMetric.recorded_at.desc())
+            .order_by(HealthMetric.recorded_at.desc(), HealthMetric.metric_id.desc())
             .limit(1)
         )
+        # Recent class attendance with this trainer (newest first)
+        recent = s.scalars(
+            select(GroupClass)
+            .join(ClassRegistration, ClassRegistration.class_id == GroupClass.class_id)
+            .where(ClassRegistration.member_id == m.member_id, GroupClass.trainer_id == user.trainer_id,
+                   GroupClass.status == "scheduled")
+            .order_by(GroupClass.start_time.desc())
+            .limit(3)
+        ).all()
 
         heading(f"{m.first_name} {m.last_name}  (member ID {m.member_id})")
         print("  Current goals:")
@@ -176,9 +200,13 @@ def member_lookup(s, user):
             print("    (no active goals)")
         print("  Last metric:")
         if last:
-            print(f"    {fmt(last.recorded_at)}: weight {last.weight_kg or '-'} kg, "
+            print(f"    {fmt(last.recorded_at)}: weight {last.weight_kg or '-'} kg, height {last.height_cm or '-'} cm, "
                   f"heart rate {last.heart_rate_bpm or '-'} bpm, body fat {last.body_fat_pct or '-'} %")
         else:
             print("    (no metrics yet)")
+        print("  Classes with you:")
+        now = datetime.now()
+        for c in recent:
+            print(f"    - {c.name}, {fmt(c.start_time)} ({'past' if c.end_time <= now else 'upcoming'})")
 
     print("\n  This screen is read-only: trainers can't edit member information.")
