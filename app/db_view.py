@@ -6,7 +6,7 @@
 # Spec 2.1 Dashboard: "Show latest health stats, active goals, past class count,
 # upcoming sessions."
 
-from sqlalchemy import Column, DateTime, Integer, MetaData, Numeric, String, Table, inspect, text
+from sqlalchemy import Column, DateTime, Integer, MetaData, Numeric, String, Table, text
 
 VIEW_SQL = """
 CREATE OR REPLACE VIEW member_dashboard AS
@@ -20,28 +20,28 @@ SELECT m.member_id,
        hm.recorded_at AS last_metric_at,
        (SELECT COUNT(*) FROM fitness_goal g
          WHERE g.member_id = m.member_id AND g.status = 'active') AS active_goals,
+       -- past = the class has finished; a class that is running right now counts as neither
        (SELECT COUNT(*) FROM class_registration cr
           JOIN group_class gc ON gc.class_id = cr.class_id
          WHERE cr.member_id = m.member_id
-           AND gc.start_time < NOW()
+           AND gc.end_time <= NOW()
            AND gc.status = 'scheduled') AS past_classes,
        (SELECT COUNT(*) FROM class_registration cr
           JOIN group_class gc ON gc.class_id = cr.class_id
          WHERE cr.member_id = m.member_id
-           AND gc.start_time >= NOW()
+           AND gc.start_time > NOW()
            AND gc.status = 'scheduled') AS upcoming_classes
 FROM member m
 LEFT JOIN LATERAL (
-    -- latest metric for this member (served by idx_health_metric_member_time)
+    -- latest metric entry for this member (served by idx_health_metric_member_time);
+    -- metric_id breaks a tie between two entries with the same timestamp
     SELECT weight_kg, height_cm, heart_rate_bpm, body_fat_pct, recorded_at
     FROM health_metric h
     WHERE h.member_id = m.member_id
-    ORDER BY recorded_at DESC
+    ORDER BY recorded_at DESC, metric_id DESC
     LIMIT 1
 ) hm ON TRUE
 """
-
-NEEDED_TABLES = {"member", "health_metric", "fitness_goal", "group_class", "class_registration"}
 
 
 # How the app reads the view: a Table object on its OWN MetaData (not Base.metadata),
@@ -64,11 +64,5 @@ member_dashboard = Table(
 
 
 def create_view(engine):
-    """Creates the view. Returns False (and skips) if Mahsa's class tables don't exist yet."""
-    missing = NEEDED_TABLES - set(inspect(engine).get_table_names())
-    if missing:
-        print(f"  (view needs these tables first: {', '.join(sorted(missing))})")
-        return False
     with engine.begin() as conn:
         conn.execute(text(VIEW_SQL))
-    return True
