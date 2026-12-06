@@ -2,6 +2,7 @@
 # user is the logged-in Member (None for registration, nobody is logged in yet).
 
 from datetime import date
+from decimal import Decimal
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -155,16 +156,48 @@ def update_details(s, user):
     ok("Updated: " + ", ".join(changed))
 
 
+# Known goal types: which units make sense, the largest realistic target, and which
+# health_metric column measures it (used for the dashboard's progress). Any other goal
+# type is a custom goal and is accepted as typed. Zero/negative targets are left to the
+# database CHECK (target_value > 0).
+LB_TO_KG = Decimal("0.45359237")
+GOAL_TYPES = {
+    "target weight":      {"units": {"kg": 400, "lb": 880}, "metric": "weight_kg"},
+    "body fat":           {"units": {"%": 99}, "metric": "body_fat_pct"},
+    "resting heart rate": {"units": {"bpm": 220}, "metric": "heart_rate_bpm"},
+}
+
+
+def goal_problem(goal_type, target, unit):
+    """Error message if a known goal type gets a unit or value that doesn't fit, else None."""
+    known = GOAL_TYPES.get(goal_type.strip().lower())
+    if not known:
+        return None
+    units = known["units"]
+    if unit.strip().lower() not in units:
+        return f"A '{goal_type.strip().lower()}' goal must use {' or '.join(units)}, not '{unit}'."
+    limit = units[unit.strip().lower()]
+    if target is not None and target > limit:
+        return f"A '{goal_type.strip().lower()}' target of {target} {unit} isn't realistic (at most {limit} {unit})."
+    return None
+
+
 def add_goal(s, user):
     m = s.get(Member, user.member_id)
     heading("Add a fitness goal")
-    print("  Examples: target weight (kg), body fat (%), resting heart rate (bpm)")
+    print("  Examples: target weight (kg or lb), body fat (%), resting heart rate (bpm), or your own")
     goal_type = ask("Goal type", max_len=50)
     target = ask_decimal("Target value", places=2)   # NUMERIC(6,2)
     unit = ask("Unit (e.g. kg, %, bpm)", max_len=10)
     start = ask_date("Start date (Enter = today)", required=False) or date.today()
     target_date = ask_date("Target date (Enter = none)", required=False)
 
+    problem = goal_problem(goal_type, target, unit)
+    if problem:
+        error(problem)
+        return
+    if goal_type.strip().lower() in GOAL_TYPES:   # store known types in one consistent spelling
+        goal_type, unit = goal_type.strip().lower(), unit.strip().lower()
     if target_date and target_date < start:
         error(f"The target date ({target_date}) can't be before the start date ({start}).")
         return
@@ -203,6 +236,10 @@ def edit_goal(s, user):
         return
     if target is None and target_date is None:
         print("  Nothing to change.")
+        return
+    problem = goal_problem(goal.goal_type, target, goal.unit)
+    if problem:
+        error(problem)
         return
     # ORM update: change the attributes, commit() sends the UPDATE
     if target is not None:
@@ -303,6 +340,38 @@ def view_history(s, user):
 # Spec 2.1: "Dashboard: Show latest health stats, active goals, past class count,
 # upcoming sessions."  The summary row comes from the VIEW member_dashboard.
 
+def goal_progress(s, member_id, goal):
+    """'62.80 kg now: 2.80 kg to go (53% of the way from 66.00 kg)' for a known goal type,
+    using the latest recorded value of that measurement. None for custom goals."""
+    known = GOAL_TYPES.get(goal.goal_type.strip().lower())
+    if not known:
+        return None
+    column = getattr(HealthMetric, known["metric"])
+    unit = goal.unit.strip().lower()
+    to_goal_unit = (lambda v: v / LB_TO_KG) if unit == "lb" else (lambda v: v)   # metrics are stored in kg
+
+    def value(query):
+        v = s.scalar(query.where(HealthMetric.member_id == member_id, column.is_not(None)).limit(1))
+        return None if v is None else Decimal(to_goal_unit(Decimal(v))).quantize(Decimal("0.01"))
+
+    current = value(select(column).order_by(HealthMetric.recorded_at.desc(), HealthMetric.metric_id.desc()))
+    if current is None:
+        return "Progress: no measurement recorded yet."
+    # Where the member started: the last value before the goal began, or else the first one after
+    start = (value(select(column).where(func.date(HealthMetric.recorded_at) <= goal.start_date)
+                   .order_by(HealthMetric.recorded_at.desc()))
+             or value(select(column).order_by(HealthMetric.recorded_at)))
+    target = Decimal(goal.target_value)
+    left = target - current
+    if left == 0 or (start is not None and start != target and (left > 0) != (target > start)):
+        return f"Progress: {current} {goal.unit} now, target reached!"
+    text = f"Progress: {current} {goal.unit} now, {abs(left)} {goal.unit} to go"
+    if start is not None and start != target and start != current:
+        pct = int((current - start) / (target - start) * 100)
+        text += f" ({max(0, min(pct, 100))}% of the way from {start} {goal.unit})"
+    return text + "."
+
+
 def dashboard(s, user):
     # One row from the view, read through SQLAlchemy (select on the Table object)
     row = s.execute(select(member_dashboard).where(member_dashboard.c.member_id == user.member_id)).mappings().first()
@@ -331,6 +400,9 @@ def dashboard(s, user):
     for g in goals:
         by = f" by {g.target_date}" if g.target_date else ""
         print(f"    - {g.goal_type}: {g.target_value} {g.unit}{by}")
+        progress = goal_progress(s, user.member_id, g)
+        if progress:
+            print(f"      {progress}")
 
     print(f"\n  Group classes: {row['past_classes']} past, {row['upcoming_classes']} upcoming")
     upcoming = s.scalars(select(GroupClass)
