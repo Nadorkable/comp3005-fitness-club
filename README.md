@@ -14,7 +14,9 @@ Members, trainers and admins log in with their email and each see only their own
 |---------|------------|
 | Member  | M1 Registration · M2 Profile Management · M3 Health History · M4 Dashboard · M5 Group Class Registration |
 | Trainer | T1 Set Availability · T2 Schedule View · T3 Member Lookup |
-| Admin   | A1 Billing & Payment · A2 Class Management + Room Booking |
+| Admin   | A1 Billing & Payment · A2 Class Management · A3 Room Booking |
+
+11 operations in total (the minimum for a team of two is 10). Trainers can only look up members who are registered in their own classes, and nobody but the member can change a member's data.
 
 The database also has a **view** (`member_dashboard`), a **trigger** (`trg_availability_no_overlap`) and an **index** (`idx_health_metric_member_time`).
 
@@ -43,7 +45,7 @@ The database also has a **view** (`member_dashboard`), a **trigger** (`trg_avail
    ```
    python -m app.setup_db
    ```
-   This resets the whole database, so it can be run again at any time to start fresh.
+   **Warning:** this deletes and recreates every table in `fitness_club`, so any data you added is lost. That also makes it a quick way to start fresh at any time.
 
 There is no `DDL.sql` or `DML.sql`: the ORM creates the tables from the classes in `models/`, and the sample data is inserted as Python objects (`app/seed_*.py`).
 
@@ -61,9 +63,9 @@ Choose a role on the start screen and log in with one of the sample emails below
 |---------|-------|----------|
 | Member  | `sara.ahmed@example.com` | Full dashboard: goals, metrics, past and upcoming classes |
 | Member  | `maya.singh@example.com` | No goals and no classes (empty cases) |
-| Trainer | `alex.morgan@fitclub.ca` | Upcoming classes and availability slots |
-| Trainer | `daniel.kim@fitclub.ca` | Availability but no classes |
-| Admin   | `olivia.grant@fitclub.ca` | Invoices, payments and class management |
+| Trainer | `alex.morgan@fitclub.ca` | Upcoming classes, availability slots, and member lookup (Sara and Noor are in his classes) |
+| Trainer | `daniel.kim@fitclub.ca` | Availability but no classes (and no clients to look up) |
+| Admin   | `olivia.grant@fitclub.ca` | Invoices and payments, class management and room booking |
 
 A new member can also be created from the start screen (option 4).
 
