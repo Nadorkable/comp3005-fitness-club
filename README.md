@@ -4,7 +4,7 @@ COMP 3005 Final Project (Fall 2026): a command-line app for a fitness club, with
 
 **Team:** Nada Thabet (101244661) · Mahsa Shahabi (101359621)
 
-**Demo video:** [paste the unlisted YouTube link here]
+**Demo video:** [will paste]
 
 ## What it does
 
