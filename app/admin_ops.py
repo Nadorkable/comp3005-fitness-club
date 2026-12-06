@@ -57,8 +57,9 @@ def list_invoices(s, user):
     rows = []
     for inv in invoices:
         total, paid = invoice_total(s, inv.invoice_id), invoice_paid(s, inv.invoice_id)
+        balance = "-" if inv.status == "void" else f"${total - paid:.2f}"   # a void invoice owes nothing
         rows.append([inv.invoice_id, f"{inv.member.first_name} {inv.member.last_name}", inv.issue_date,
-                     inv.due_date, inv.status, f"${total:.2f}", f"${paid:.2f}", f"${total - paid:.2f}"])
+                     inv.due_date, inv.status, f"${total:.2f}", f"${paid:.2f}", balance])
     print_table(["ID", "Member", "Issued", "Due", "Status", "Total", "Paid", "Balance"], rows)
 
 
@@ -96,9 +97,9 @@ def add_line_item(s, user):
     if service is None:
         print("  Cancelled.")
         return
-    description = ask("Description (e.g. Monthly membership)")
+    description = ask("Description (e.g. Monthly membership)", max_len=200)
     quantity = ask_int("Quantity")
-    price = ask_decimal("Unit price ($)")
+    price = ask_decimal("Unit price ($)", places=2)   # cents only, so nothing is rounded by NUMERIC(8,2)
 
     # Weak entity: the line number is only unique inside its invoice -> next number = max + 1
     next_no = s.scalar(select(func.coalesce(func.max(InvoiceLineItem.line_no), 0))
@@ -126,7 +127,8 @@ def view_invoice(s, user):
     print_table(["Paid at", "Method", "Amount"],
                 [[f"{p.paid_at:%Y-%m-%d %H:%M}", p.method, f"${p.amount:.2f}"] for p in invoice.payments])
     total, paid = invoice_total(s, invoice.invoice_id), invoice_paid(s, invoice.invoice_id)
-    print(f"\n  Total ${total:.2f}   Paid ${paid:.2f}   Balance ${total - paid:.2f}")
+    balance = "- (void, nothing to pay)" if invoice.status == "void" else f"${total - paid:.2f}"
+    print(f"\n  Total ${total:.2f}   Paid ${paid:.2f}   Balance {balance}")
 
 
 def record_payment(s, user):
@@ -139,15 +141,20 @@ def record_payment(s, user):
         return
     total, paid = invoice_total(s, invoice.invoice_id), invoice_paid(s, invoice.invoice_id)
     balance = total - paid
-    if total == 0:
+    if not invoice.items:
         error(f"Invoice {invoice.invoice_id} has no line items yet, so there is nothing to pay.")
+        return
+    if total == 0:
+        error(f"Invoice {invoice.invoice_id} totals $0.00 (free services only), so there is nothing to pay.")
         return
     if balance <= 0:
         error(f"Invoice {invoice.invoice_id} is already fully paid.")
         return
     print(f"  Total ${total:.2f}, paid so far ${paid:.2f}, balance ${balance:.2f}")
 
-    amount = ask_decimal("Payment amount ($)")
+    # At most 2 decimal places: payment.amount is NUMERIC(8,2), so 99.999 would be stored
+    # as 100.00 while the status was worked out from 99.999 (wrong status).
+    amount = ask_decimal("Payment amount ($)", places=2)
     if amount > balance:
         error(f"${amount:.2f} is more than the balance (${balance:.2f}). Overpayment is not allowed.")
         return
@@ -180,23 +187,24 @@ def void_invoice(s, user):
     ok(f"Invoice {invoice.invoice_id} is now void. It is kept for the records but can't be paid.")
 
 
-# ===== MAHSA: A2 Class Management + Room Booking =====
+# ===== MAHSA: A2 Class Management + A3 Room Booking =====
 # (Mahsa's imports are here, inside her own section, so the two sections never clash in Git)
 from datetime import datetime
 
-from app.ui import ask_datetime
+from app.member_ops import member_clash
+from app.ui import ask_datetime, is_number
 from models import GroupClass, Room, Trainer, TrainerAvailability
 
-# Spec 2.3: "Room Booking: Assign rooms for sessions or classes. Prevent double-booking."
-#           "Class Management: Define new classes, assign trainers/rooms/time, update schedules."
+# Spec 2.3: "Class Management: Define new classes, assign trainers/rooms/time, update schedules."  (A2)
+#           "Room Booking: Assign rooms for sessions or classes. Prevent double-booking."         (A3)
 
 
 @menu
 def class_menu(s, user):
-    submenu(s, user, "Classes & room booking  (q cancels an action)", [
+    submenu(s, user, "Class management  (q cancels an action)", [
         ("List all classes", list_classes),
         ("Create a class", create_class),
-        ("Update a class (time / room / trainer)", update_class),
+        ("Update a class (name / trainer / room / time / capacity)", update_class),
         ("Cancel a class", cancel_class),
     ])
 
@@ -251,7 +259,7 @@ def pick_trainer(s, current=None):
         value = ask(f"Trainer ID [{current.trainer_id}]", required=False)
         if not value:
             return current
-        trainer = s.get(Trainer, int(value)) if value.isdigit() else None
+        trainer = s.get(Trainer, int(value)) if is_number(value) else None
     else:
         trainer = s.get(Trainer, ask_int("Trainer ID"))
     if trainer is None:
@@ -266,7 +274,7 @@ def pick_room(s, current=None):
         value = ask(f"Room ID [{current.room_id}]", required=False)
         if not value:
             return current
-        room = s.get(Room, int(value)) if value.isdigit() else None
+        room = s.get(Room, int(value)) if is_number(value) else None
     else:
         room = s.get(Room, ask_int("Room ID"))
     if room is None:
@@ -285,7 +293,7 @@ def list_classes(s, user):
 
 def create_class(s, user):
     heading("Create a class")
-    name = ask("Class name")
+    name = ask("Class name", max_len=100)
     trainer = pick_trainer(s)
     if trainer is None:
         return
@@ -327,12 +335,24 @@ def pick_upcoming_class(s):
     return c
 
 
+def registered_member_clash(s, c, start, end):
+    """If moving class c to [start, end) would double-book one of its registered members,
+    returns a message explaining it; otherwise None."""
+    for r in c.registrations:
+        other = member_clash(s, r.member_id, start, end, exclude_class_id=c.class_id)
+        if other:
+            return (f"{r.member.first_name} {r.member.last_name} is registered and already has "
+                    f"'{other.name}' at that time ({fmt(other.start_time)}-{other.end_time:%H:%M}).")
+    return None
+
+
 def update_class(s, user):
     heading("Update a class  (press Enter to keep the current value)")
     list_classes(s, user)
     c = pick_upcoming_class(s)
     if c is None:
         return
+    name = ask(f"Class name [{c.name}]", required=False, max_len=100) or c.name
     trainer = pick_trainer(s, current=c.trainer)
     if trainer is None:
         return
@@ -345,18 +365,29 @@ def update_class(s, user):
         end = ask_datetime("New end")
     else:
         start, end = c.start_time, c.end_time
+    value = ask(f"Capacity [{c.capacity}]", required=False)
+    if value and not is_number(value):
+        error("Capacity must be a whole number.")
+        return
+    capacity = int(value) if value else c.capacity
+    enrolled = len(c.registrations)
+    if capacity < max(1, enrolled):
+        error(f"Capacity can't be below 1 or below the {enrolled} member(s) already registered.")
+        return
 
     # Same checks as creating a class, but the class must not clash with itself
-    problem = class_problem(s, trainer, room, start, end, c.capacity, exclude_id=c.class_id)
+    problem = class_problem(s, trainer, room, start, end, capacity, exclude_id=c.class_id)
+    if not problem and (start, end) != (c.start_time, c.end_time):
+        problem = registered_member_clash(s, c, start, end)   # don't double-book a registered member
     if problem:
         error(problem)
         return
 
     # ORM update: change the attributes, commit() sends the UPDATE statement
-    c.trainer, c.room, c.start_time, c.end_time = trainer, room, start, end
+    c.name, c.trainer, c.room, c.start_time, c.end_time, c.capacity = name, trainer, room, start, end, capacity
     s.commit()
     ok(f"Class '{c.name}' updated: {fmt(start)}-{end:%H:%M} in {room.name} "
-       f"with {trainer.first_name} {trainer.last_name}.")
+       f"with {trainer.first_name} {trainer.last_name}, capacity {capacity}.")
 
 
 def cancel_class(s, user):
@@ -369,3 +400,52 @@ def cancel_class(s, user):
     c.status = "cancelled"
     s.commit()
     ok(f"'{c.name}' on {fmt(c.start_time)} is now cancelled ({len(c.registrations)} member(s) were registered).")
+
+
+# ---------- A3: Room Booking ----------
+# Spec 2.3: "Room Booking: Assign rooms for sessions or classes. Prevent double-booking."
+
+@menu
+def room_booking_menu(s, user):
+    submenu(s, user, "Room booking  (q cancels an action)", [
+        ("View room bookings", view_room_bookings),
+        ("Assign / change a class's room", book_room),
+    ])
+
+
+def view_room_bookings(s, user):
+    heading("Room bookings (upcoming scheduled classes)")
+    for room in s.scalars(select(Room).order_by(Room.room_id)).all():
+        booked = s.scalars(select(GroupClass)
+                           .where(GroupClass.room_id == room.room_id, GroupClass.status == "scheduled",
+                                  GroupClass.end_time > datetime.now())
+                           .order_by(GroupClass.start_time)).all()
+        print(f"\n  {room.room_id}) {room.name} (capacity {room.capacity}): "
+              + ("free" if not booked else f"{len(booked)} booking(s)"))
+        for c in booked:
+            print(f"     {fmt(c.start_time)}-{c.end_time:%H:%M}  {c.name}  ({len(c.registrations)}/{c.capacity})")
+
+
+def book_room(s, user):
+    heading("Assign / change a class's room")
+    list_classes(s, user)
+    c = pick_upcoming_class(s)
+    if c is None:
+        return
+    print(f"  '{c.name}' is {fmt(c.start_time)}-{c.end_time:%H:%M} in {c.room.name}.")
+    room = pick_room(s)
+    if room is None:
+        return
+    if room.room_id == c.room_id:
+        print(f"  '{c.name}' is already in {room.name}.")
+        return
+    # Same rules as A2 with the class's own trainer, time and capacity:
+    # the new room must be free then (no double-booking) and big enough.
+    problem = class_problem(s, c.trainer, room, c.start_time, c.end_time, c.capacity, exclude_id=c.class_id)
+    if problem:
+        error(problem)
+        return
+    old = c.room.name
+    c.room = room          # ORM update of group_class.room_id
+    s.commit()
+    ok(f"'{c.name}' moved from {old} to {room.name} ({fmt(c.start_time)}-{c.end_time:%H:%M}).")
