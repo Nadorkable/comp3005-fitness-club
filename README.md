@@ -4,7 +4,14 @@ COMP 3005 Final Project (Fall 2026): a command-line app for a fitness club, with
 
 **Team:** Nada Thabet (101244661) · Mahsa Shahabi (101359621)
 
-**Demo video:** [will paste]
+## Demo video
+
+- **Carleton MediaSpace (recommended, higher quality):** https://mediaspace.carleton.ca/media/COMP+3005+Final+Project+%E2%80%93+Group+20+%E2%80%93+Health++Fitness+Club+Management+System/1_nq6e0fwv
+- **YouTube (backup, unlisted; YouTube compresses the video, so the text is less sharp):** https://youtu.be/XO102DkVbo4
+
+Both links open without signing in.
+
+**GitHub repository:** https://github.com/Nadorkable/comp3005-fitness-club
 
 ## What it does
 
@@ -77,3 +84,5 @@ app/       menus and operations (main.py, member_ops.py, trainer_ops.py, admin_o
 models/    the SQLAlchemy ORM classes, one file per group of tables
 docs/      ERD.pdf (ER diagram, mapping and normalization) and the report
 ```
+
+The submitted ZIP also has a copy of `ERD.pdf` and the report (`COMP3005_Final_Report.docx`) in its top folder, so they are easy to find. The originals are in `docs/`.
