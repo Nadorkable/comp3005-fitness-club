@@ -85,4 +85,4 @@ models/    the SQLAlchemy ORM classes, one file per group of tables
 docs/      ERD.pdf (ER diagram, mapping and normalization) and the report
 ```
 
-The submitted ZIP also has a copy of `ERD.pdf` and the report (`COMP3005_Final_Report.docx`) in its top folder, so they are easy to find. The originals are in `docs/`.
+In the submitted ZIP every document is a PDF: `docs/` has `ERD.pdf` (the full report: ER diagram, mapping and normalization), `ER_Diagram.pdf` (the ER diagram on its own page) and `report/COMP3005_Final_Report.pdf` (the same report under its own name). `ERD.pdf` and `COMP3005_Final_Report.pdf` are also copied to the top folder so they are easy to find. (The GitHub repository also keeps the editable sources: the report `.docx` and `ERD.drawio`.)
